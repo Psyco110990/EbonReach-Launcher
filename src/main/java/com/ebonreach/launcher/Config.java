@@ -5,7 +5,24 @@ import java.nio.file.*;
 import java.util.Properties;
 
 public class Config {
-    private static final Path FILE = Path.of("launcher.properties");
+    private static final Path FILE = baseDir().resolve("launcher.properties");
+
+    /**
+     * The folder the launcher lives in. The settings file and a relative
+     * install folder were resolved against the current folder, which depends
+     * on how Windows starts the program (a shortcut or search can start it in
+     * System32). The jpackage EbonReach.exe sets jpackage.app-path to its own
+     * path, so use that folder; `java -jar` keeps the old behaviour.
+     */
+    static Path baseDir() {
+        String app = System.getProperty("jpackage.app-path");
+        if (app != null && !app.isBlank()) {
+            Path parent = Path.of(app).toAbsolutePath().getParent();
+            if (parent != null)
+                return parent;
+        }
+        return Path.of("").toAbsolutePath();
+    }
 
     public String serverUrl  = "http://143.47.241.168:8080/";
     public String installDir = "client";
@@ -40,6 +57,7 @@ public class Config {
     }
 
     public Path installPath() {
-        return Path.of(installDir).toAbsolutePath();
+        Path p = Path.of(installDir);
+        return p.isAbsolute() ? p : baseDir().resolve(p).toAbsolutePath();
     }
 }

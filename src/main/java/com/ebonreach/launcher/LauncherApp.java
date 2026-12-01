@@ -185,7 +185,7 @@ public class LauncherApp extends Application {
             detail.setText(ex == null ? "" : ex.getMessage());
         });
 
-        new Thread(task, "check").start();
+        startDaemon(task, "check");
     }
 
     private void downloadPending() {
@@ -203,7 +203,7 @@ public class LauncherApp extends Application {
                         }
                         public void onBytes(long done, long total) {
                             Platform.runLater(() -> {
-                                bar.setProgress((double) done / total);
+                                bar.setProgress(total > 0 ? (double) done / total : 1);
                                 status.setText("Downloading  "
                                     + human(done) + " / " + human(total));
                             });
@@ -223,7 +223,7 @@ public class LauncherApp extends Application {
             detail.setText(ex == null ? "" : ex.getMessage());
         });
 
-        new Thread(task, "download").start();
+        startDaemon(task, "download");
     }
 
     /** Puts DXVK in place or removes it, to match the tickbox. */
@@ -289,6 +289,13 @@ public class LauncherApp extends Application {
         detail.setText(n == 0
                 ? config.installPath().toString()
                 : n + (n == 1 ? " client running" : " clients running"));
+    }
+
+    /** Background work must not keep the launcher alive after its window closes. */
+    private static void startDaemon(Runnable work, String name) {
+        Thread t = new Thread(work, name);
+        t.setDaemon(true);
+        t.start();
     }
 
     private static String human(long b) {

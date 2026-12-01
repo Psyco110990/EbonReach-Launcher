@@ -9,6 +9,9 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.nio.file.*;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
@@ -53,7 +56,13 @@ public class Patcher {
 
     private final String baseUrl;
     private final Path installDir;
-    private final HttpClient http = HttpClient.newHttpClient();
+    // Timeouts so a stalled connection fails with "Retry" instead of hanging
+    // the launcher on "Downloading..." for ever. The request timeout covers
+    // the wait for the response to start, not the whole (possibly large) file.
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
+    private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(60);
+
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
     private final Map<String, StateEntry> state = new ConcurrentHashMap<>();
     private volatile LauncherInfo launcherInfo;
 
@@ -66,6 +75,7 @@ public class Patcher {
     public List<FileEntry> fetchManifest() throws Exception {
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "manifest.json"))
+                .timeout(RESPONSE_TIMEOUT)
                 .GET().build();
         HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
         if (res.statusCode() != 200)
@@ -74,6 +84,8 @@ public class Patcher {
         JsonNode root = new ObjectMapper().readTree(res.body());
         launcherInfo = parseLauncherInfo(root);
         List<FileEntry> out = new ArrayList<>();
+        if (root == null || !root.has("files") || !root.get("files").isArray())
+            throw new IllegalStateException("manifest has no file list");
         for (JsonNode n : root.get("files")) {
             String path = n.get("path").asText();
             checkSafePath(path);
@@ -156,7 +168,13 @@ public class Patcher {
         AtomicInteger index = new AtomicInteger();
         int count = files.size();
 
-        ExecutorService pool = Executors.newFixedThreadPool(WORKERS);
+        // Daemon threads: closing the launcher window stops the download
+        // instead of leaving an invisible process running until it finishes.
+        ExecutorService pool = Executors.newFixedThreadPool(WORKERS, r -> {
+            Thread t = new Thread(r, "download-worker");
+            t.setDaemon(true);
+            return t;
+        });
         List<Future<?>> futures = new ArrayList<>();
 
         try {
@@ -186,13 +204,18 @@ public class Patcher {
         Path tmp = target.resolveSibling(target.getFileName() + ".part");
 
         HttpRequest req = HttpRequest.newBuilder()
-                .uri(URI.create(baseUrl + e.path().replace(" ", "%20")))
+                .uri(URI.create(baseUrl + encodePath(e.path())))
+                .timeout(RESPONSE_TIMEOUT)
                 .GET().build();
         HttpResponse<InputStream> res =
                 http.send(req, HttpResponse.BodyHandlers.ofInputStream());
-        if (res.statusCode() != 200)
+        if (res.statusCode() != 200) {
+            try (InputStream ignored = res.body()) {
+                // close it so the connection isn't left open
+            }
             throw new IllegalStateException("download failed " + e.path()
                     + ": HTTP " + res.statusCode());
+        }
 
         try (InputStream in = res.body();
              var out = Files.newOutputStream(tmp)) {
@@ -302,6 +325,20 @@ public class Patcher {
         if (!target.startsWith(base))
             throw new IllegalStateException("unsafe path in manifest: " + path);
         return target;
+    }
+
+    /**
+     * URL-encodes each folder and file name of a manifest path. Only spaces
+     * used to be encoded, so a name with '#', '%', '+' or '[' fetched the wrong
+     * URL or failed to parse.
+     */
+    static String encodePath(String path) {
+        StringBuilder sb = new StringBuilder();
+        for (String part : path.split("/", -1)) {
+            if (sb.length() > 0 || path.startsWith("/")) sb.append('/');
+            sb.append(URLEncoder.encode(part, StandardCharsets.UTF_8).replace("+", "%20"));
+        }
+        return sb.toString();
     }
 
     public static String md5(Path file) throws Exception {
